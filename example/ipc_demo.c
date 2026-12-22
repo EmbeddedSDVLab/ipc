@@ -12,7 +12,7 @@
  * Scenarios:
  *  - polling        : doorbell + cyclic notifier task (no interrupt)
  *  - polling-source : no doorbell, notifier checks the ring directly (like an
- *                     unmodified middleware queue)
+ *                     existing queue that cannot be modified)
  *  - interrupt      : doorbell + simulated SGI waking the notifier task
  *
  * Usage: ipc_demo [polling|polling-source|interrupt|all] [sample_count]

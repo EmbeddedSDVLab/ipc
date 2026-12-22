@@ -21,8 +21,8 @@ typedef uint8_t ipc_core_id_t;
 
 /**
  * Identifies a notification channel on one receiving core. A channel usually
- * stands for one data source, for example one middleware cluster queue or one
- * group of data units.
+ * stands for one data source, for example one queue or one group of
+ * latest-value buffers.
  */
 typedef uint8_t ipc_channel_id_t;
 

@@ -13,28 +13,37 @@ In both modes the notifier task only **detects and wakes**; the consumer task
 that owns the data reads it. The layer is **cross-core only**: a sender whose
 local and target cores are equal is rejected (`IPC_E_SAME_CORE`).
 
+It targets multi-core MCUs running an RTOS with POSIX-like primitives (tasks,
+events or semaphores, ISRs), e.g. FreeRTOS, Zephyr or NuttX. A pthread platform
+is included to run the same code on a host.
+
 `ipc` does not move payload. Payload stays in your own shared-memory structure
-(a queue, a ring, a data unit, a middleware cluster queue...). `ipc` only
+(a queue, a ring, a latest-value buffer...). `ipc` only
 carries "channel N has news".
 
 ## How it works
 
-```
- Core 1 (sender)                    Shared memory                  Core 0 (receiver)
- ───────────────                    ─────────────                  ─────────────────
- push payload ──────────────────►   ring / queue
- ipc_sender_notify(ch) ─ fetch_or ► doorbell[core0] |= bit(ch)
-   └ only if doorbell was idle
-     and mode == INTERRUPT: trigger SGI ──────────────────────────► ISR:
-                                                                    ipc_receiver_on_interrupt()
-                                                                      └ wake notifier task
-                                                                   Notifier task:
-                                                                    ipc_receiver_run()
-                                                                      bits = exchange(doorbell, 0)
-                                                                      bits |= pending sources
-                                                                      wake each bound task once
-                                                                   Consumer task:
-                                                                    wait event; drain ring / queue
+```mermaid
+sequenceDiagram
+    participant P as Producer task<br/>(core 1)
+    participant Q as Ring / queue<br/>(shared memory)
+    participant D as Doorbell of core 0<br/>(shared memory)
+    participant I as ISR<br/>(core 0)
+    participant N as Notifier task<br/>(core 0)
+    participant C as Consumer task<br/>(core 0)
+
+    P->>Q: push payload
+    P->>D: ipc_sender_notify(ch)<br/>fetch_or: doorbell |= bit(ch)
+    alt mode == INTERRUPT and doorbell was idle
+        P->>I: trigger SGI
+        I->>N: ipc_receiver_on_interrupt()<br/>wake notifier task
+    else mode == POLLING
+        Note over N: wakes every polling period
+    end
+    N->>D: ipc_receiver_run()<br/>bits = exchange(doorbell, 0)
+    Note over N: bits |= pending sources
+    N->>C: wake each bound task once
+    C->>Q: drain ring / queue
 ```
 
 - **Doorbell** (`ipc_doorbell_t`): one 32-bit pending-channel mask per receiving
@@ -48,7 +57,7 @@ carries "channel N has news".
   wakeup; data that arrives later rings the doorbell again.
 - **Pending sources** (`ipc_pending_source_t`): optional per-channel check run
   by the notifier, for producers that do not call `ipc_sender_notify`, e.g. an
-  unmodified OpenBSW middleware queue. Usable in both modes, typically with
+  existing queue that cannot be modified. Usable in both modes, typically with
   polling.
 
 ## Layout
@@ -238,33 +247,15 @@ sends, channel 3, ring of 64 × 16 bytes, notifier period 1000 µs, sender pause
 The configuration is not yet turned into C code; the demo still sets the same
 values in source.
 
-## Use with the OpenBSW middleware
-
-- The notifier task must **never** call `process<Cluster>Cluster()`. The
-  middleware asserts that proxies and skeletons are used only from the task
-  that initialized them; the notifier only wakes the cluster task, which then
-  processes its own queue.
-- **Polling without touching the middleware**: bind one channel per cluster
-  with a pending source that checks the generated queue, e.g.
-  `!Receiver(*middleware::shm::getQueueToCluster0()).isEmpty()`.
-- **Interrupt mode** needs `ipc_sender_notify()` right after a successful
-  queue write of the cluster connection (the generated `write()` in
-  `libs/bsw/middleware/tools/cpp_generator/templates/jinja/macros/cluster_connections.jinja`)
-  and a cluster-to-core table. That generator change is not part of this
-  directory.
-- Request timeouts and cyclic PDU transmission still run in
-  `update<Cluster>ClusterTimeouts()`, so keep a periodic timer in the cluster
-  task in addition to the event wakeup.
-
 ## Build and test on a host
 
 Requires CMake ≥ 3.22, a C99/C++17 GCC or Clang with pthreads.
 
 ```sh
-cmake -S ipc -B build/ipc -G Ninja
-cmake --build build/ipc
-ctest --test-dir build/ipc --output-on-failure
-build/ipc/ipcDemo all 500        # scenarios: polling | polling-source | interrupt | all
+cmake -S . -B build -G Ninja
+cmake --build build
+ctest --test-dir build --output-on-failure
+build/ipcDemo all 500            # scenarios: polling | polling-source | interrupt | all
 ```
 
 The demo checks that every sample arrives once and in order and prints latency
@@ -272,10 +263,9 @@ and counters (notifier runs, empty runs, wakeups, interrupts, coalesced rings).
 Polling latency on a host depends on the OS sleep resolution; on Windows hosts
 it is about 15 ms instead of the configured 1 ms period.
 
-To build inside the OpenBSW tree instead of standalone, add
-`add_subdirectory(ipc)` (and `add_subdirectory(ipc/test)` in the unit-test
-build) to the root `CMakeLists.txt`; the root build already provides
-`gtest_main`.
+Standalone builds fetch a pinned GoogleTest release. To use `ipc` inside
+another CMake project, add `add_subdirectory(ipc)` and link the `ipc` target
+(plus `ipcPosix` on hosts); an existing `gtest_main` target is reused.
 
 ## Limits
 

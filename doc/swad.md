@@ -4,8 +4,9 @@ This document describes the software architecture of the `ipc` module as it is
 instantiated by the two-core example [`ipc/example/ipc_demo.c`](../example/ipc_demo.c)
 and the sample configurations in [`ipc/config/examples`](../config/examples).
 
-Diagrams are PlantUML blocks. Preview them with a PlantUML-capable Markdown
-viewer, e.g. the PlantUML extension of VS Code.
+Diagrams are Mermaid blocks. GitHub renders them directly; in VS Code use the
+Markdown preview with a Mermaid extension (e.g. "Markdown Preview Mermaid
+Support").
 
 ## Contents
 
@@ -26,6 +27,9 @@ viewer, e.g. the PlantUML extension of VS Code.
 15. [Constraints and assumptions of use](#15-constraints-and-assumptions-of-use)
 
 ## 1. Purpose and scope
+
+Target: multi-core MCUs running an RTOS with POSIX-like primitives (tasks,
+events or semaphores, ISRs), e.g. FreeRTOS, Zephyr or NuttX.
 
 In scope:
 
@@ -68,7 +72,7 @@ requirements specification exists.
 | D1 | Cross-core only: notifications between tasks of the same core are not supported and must be rejected. |
 | D2 | Two operation modes, polling and software generated interrupt, selectable per receiving core, with guidance on which one to use. |
 | D3 | No notification may be lost, whatever the interleaving of senders, interrupt and notifier. |
-| D4 | Data stays owned by the consumer task. The notifier only wakes it (the OpenBSW middleware for example asserts that a cluster is processed in the task that initialized its proxies and skeletons). |
+| D4 | Data stays owned by the consumer task. The notifier only wakes it, so data structures that must be accessed from their owning task stay safe. |
 | D5 | Portable C99 with no dependency beyond the C standard library and the GCC/Clang `__atomic` builtins (host, Arm and TriCore toolchains). |
 | D6 | Bounded interrupt load on the receiving core. |
 | D7 | Usable with producers that cannot be changed to notify. |
@@ -79,95 +83,81 @@ Core 1 produces timestamped samples into a ring in shared memory and notifies
 channel 3 of core 0. On core 0 the notifier task wakes the consumer task, which
 drains the ring, checks the sequence and measures the latency.
 
-```plantuml
-@startuml ipc_context
-left to right direction
-skinparam componentStyle rectangle
-
-rectangle "Core 1 (sender)" as core1 {
-  component "Producer task" as producer
-  component "ipc sender" as sender
-}
-
-rectangle "Shared memory" as shm {
-  component "Doorbell of core 0" as bell
-  component "SPSC ring\nring_to_core0" as ring
-}
-
-rectangle "Core 0 (receiver)" as core0 {
-  component "Inter-core ISR" as isr
-  component "Notifier task\n(ipc receiver)" as notifier
-  component "Consumer task" as consumer
-}
-
-producer --> ring : push sample
-producer --> sender : notify(channel 3)
-sender --> bell : ring (fetch_or)
-sender ..> isr : SGI\n(interrupt mode)
-isr --> notifier : wakeup
-notifier --> bell : take (exchange)
-notifier ..> ring : has_pending\n(polling-source)
-notifier --> consumer : wakeup
-consumer --> ring : pop
-@enduml
+```mermaid
+flowchart LR
+    subgraph core1["Core 1 (sender)"]
+        producer["Producer task"]
+        sender["ipc sender"]
+    end
+    subgraph shm["Shared memory"]
+        bell["Doorbell of core 0"]
+        ring["SPSC ring<br/>ring_to_core0"]
+    end
+    subgraph core0["Core 0 (receiver)"]
+        isr["Inter-core ISR"]
+        notifier["Notifier task<br/>(ipc receiver)"]
+        consumer["Consumer task"]
+    end
+    producer -->|push sample| ring
+    producer -->|"notify(channel 3)"| sender
+    sender -->|"ring (fetch_or)"| bell
+    sender -.->|"SGI<br/>(interrupt mode)"| isr
+    isr -->|wakeup| notifier
+    notifier -->|"take (exchange)"| bell
+    notifier -.->|"has_pending<br/>(polling-source)"| ring
+    notifier -->|wakeup| consumer
+    consumer -->|pop| ring
 ```
 
 ## 5. Static view
 
 ### 5.1 Components
 
-```plantuml
-@startuml ipc_static_structure
-skinparam componentStyle rectangle
+```mermaid
+flowchart TB
+    subgraph core["ipc core library (C99)"]
+        ipc_sender
+        ipc_receiver
+        ipc_doorbell
+        ipc_atomic
+        ipc_types
+    end
+    subgraph posix["platform/posix"]
+        ipc_posix
+    end
+    subgraph example["example"]
+        ipc_demo
+    end
+    subgraph configuration["configuration"]
+        schema["ipc_config.schema.yaml"]
+        tool["ipc_config.py"]
+        samples["examples/*.yaml"]
+    end
+    trigger(("ipc_trigger_fn"))
+    wakeup(("ipc_wakeup_fn"))
+    pending(("ipc_pending_fn"))
 
-package "ipc core library (C99)" {
-  component ipc_sender
-  component ipc_receiver
-  component ipc_doorbell
-  component ipc_atomic
-  component ipc_types
-}
+    ipc_sender --> ipc_doorbell
+    ipc_receiver --> ipc_doorbell
+    ipc_doorbell --> ipc_atomic
+    ipc_sender --> ipc_types
+    ipc_receiver --> ipc_types
 
-package "platform/posix" {
-  component ipc_posix
-}
+    ipc_sender -.->|"requires<br/>(interrupt mode)"| trigger
+    ipc_receiver -.->|requires| wakeup
+    ipc_receiver -.->|"requires<br/>(optional)"| pending
 
-package "example" {
-  component ipc_demo
-}
+    ipc_posix ---|provides| trigger
+    ipc_posix ---|provides| wakeup
+    ipc_demo ---|provides| pending
 
-package "configuration" {
-  component "ipc_config.schema.yaml" as schema
-  component "ipc_config.py" as tool
-  component "examples/*.yaml" as samples
-}
+    ipc_demo --> ipc_sender
+    ipc_demo --> ipc_receiver
+    ipc_demo --> ipc_posix
 
-interface "ipc_trigger_fn" as trigger
-interface "ipc_wakeup_fn" as wakeup
-interface "ipc_pending_fn" as pending
-
-ipc_sender --> ipc_doorbell
-ipc_receiver --> ipc_doorbell
-ipc_doorbell --> ipc_atomic
-ipc_sender --> ipc_types
-ipc_receiver --> ipc_types
-
-ipc_sender ..> trigger : requires\n(interrupt mode)
-ipc_receiver ..> wakeup : requires
-ipc_receiver ..> pending : requires\n(optional)
-
-ipc_posix - trigger
-ipc_posix - wakeup
-ipc_demo - pending
-
-ipc_demo --> ipc_sender
-ipc_demo --> ipc_receiver
-ipc_demo --> ipc_posix
-
-tool --> schema : validates with
-tool --> samples : checks
-samples ..> ipc_demo : mirror constants of
-@enduml
+    tool -->|validates with| schema
+    tool -->|checks| samples
+    samples -.->|mirror constants of| ipc_demo
 ```
 
 | Component | Files | Responsibility |
@@ -219,43 +209,36 @@ example.
 
 ## 6. Deployment view
 
-```plantuml
-@startuml ipc_deployment
+```mermaid
+flowchart LR
+    subgraph core1["Core 1 (id 1) - sender"]
+        producer["producer task"]
+        tx["ipc_sender_t<br/>target core 0"]
+        irq["inter-core interrupt driver<br/>(ipc_interrupt_t)"]
+    end
+    subgraph shm["Shared memory - section .ipc_shared"]
+        bell["ipc_doorbell_t doorbell[2]<br/>16 bytes each"]
+        ring["spsc_ring_t ring_to_core0<br/>64 x 16 bytes"]
+    end
+    subgraph core0["Core 0 (id 0) - receiver, owner core"]
+        isr["Inter-core ISR<br/>line posix_irq_line_core0<br/>priority 1"]
+        notifier["notifier task<br/>priority 3"]
+        consumer["consumer task<br/>priority 2"]
+        rx["ipc_receiver_t<br/>channel 3 -> consumer"]
+    end
+    note["POSIX simulation: one process, one thread per task,<br/>one thread per interrupt line; the shared memory is<br/>a calloc'ed shared_memory_t."]
 
-node "Core 0 (id 0) - receiver, owner core" as core0 {
-  rectangle "Inter-core ISR\nline posix_irq_line_core0\npriority 1" as isr
-  rectangle "notifier task\npriority 3" as notifier
-  rectangle "consumer task\npriority 2" as consumer
-  rectangle "ipc_receiver_t\nchannel 3 -> consumer" as rx
-}
-
-node "Core 1 (id 1) - sender" as core1 {
-  rectangle "producer task" as producer
-  rectangle "ipc_sender_t\ntarget core 0" as tx
-  rectangle "inter-core interrupt driver\n(ipc_interrupt_t)" as irq
-}
-
-node "Shared memory\nsection .ipc_shared" as shm {
-  rectangle "ipc_doorbell_t doorbell[2]\n16 bytes each" as bell
-  rectangle "spsc_ring_t ring_to_core0\n64 x 16 bytes" as ring
-}
-
-producer --> tx
-tx --> irq
-tx --> bell
-producer --> ring
-irq ..> isr : SGI
-isr --> rx
-notifier --> rx
-rx --> bell
-consumer --> ring
-
-note bottom of shm
-  POSIX simulation: one process, one thread per task,
-  one thread per interrupt line; the shared memory is
-  a calloc'ed shared_memory_t.
-end note
-@enduml
+    producer --> tx
+    tx --> irq
+    tx --> bell
+    producer --> ring
+    irq -.->|SGI| isr
+    isr --> rx
+    notifier --> rx
+    rx --> bell
+    consumer --> ring
+    shm ~~~ note
+    style note fill:#fff8dc,stroke:#c8b560
 ```
 
 | Element | Core | Notes |
@@ -274,30 +257,24 @@ recorded in the configuration but not applied by the simulation.
 
 ### 7.1 Startup
 
-```plantuml
-@startuml ipc_seq_startup
-hide footbox
+```mermaid
+sequenceDiagram
+    participant main as main<br/>(owner core 0)
+    participant shm as Shared memory
+    participant c0 as Core 0 setup
+    participant c1 as Core 1 setup
+    participant tasks as Tasks
 
-participant "main\n(owner core 0)" as main
-participant "Shared memory" as shm
-participant "Core 0 setup" as c0
-participant "Core 1 setup" as c1
-participant "Tasks" as tasks
-
-main -> shm : ipc_doorbell_reset(doorbell[0..1])
-main -> c0 : ipc_posix_event_init(notifier, consumer)
-c0 -> c0 : ipc_receiver_init(core 0, doorbell[0],\nmode, notifier, bindings {ch 3 -> consumer})
-opt interrupt mode
-  c0 -> c0 : ipc_posix_irq_line_start(line core 0,\nISR = ipc_receiver_on_interrupt)
-end
-main -> c1 : ipc_posix_irq_controller_attach(core 0, line)
-c1 -> c1 : ipc_sender_init(core 1 -> core 0,\ndoorbell[0], mode, driver)
-note right of c1
-  Fails with IPC_E_SAME_CORE if both cores
-  are equal (cross-core only).
-end note
-main -> tasks : start consumer, notifier, producer
-@enduml
+    main->>shm: ipc_doorbell_reset(doorbell[0..1])
+    main->>c0: ipc_posix_event_init(notifier, consumer)
+    c0->>c0: ipc_receiver_init(core 0, doorbell[0],<br/>mode, notifier, bindings {ch 3 -> consumer})
+    opt interrupt mode
+        c0->>c0: ipc_posix_irq_line_start(line core 0,<br/>ISR = ipc_receiver_on_interrupt)
+    end
+    main->>c1: ipc_posix_irq_controller_attach(core 0, line)
+    c1->>c1: ipc_sender_init(core 1 -> core 0,<br/>doorbell[0], mode, driver)
+    Note right of c1: Fails with IPC_E_SAME_CORE if both cores<br/>are equal (cross-core only).
+    main->>tasks: start consumer, notifier, producer
 ```
 
 Core 0 owns the shared memory and resets the doorbells before any task starts.
@@ -306,31 +283,28 @@ it.
 
 ### 7.2 Polling with doorbell
 
-```plantuml
-@startuml ipc_seq_polling
-hide footbox
+```mermaid
+sequenceDiagram
+    participant P as Producer task<br/>(core 1)
+    participant S as ipc_sender
+    participant M as Shared memory<br/>ring + doorbell
+    participant N as Notifier task<br/>(core 0)
+    participant C as Consumer task<br/>(core 0)
 
-participant "Producer task\n(core 1)" as P
-participant "ipc_sender" as S
-participant "Shared memory\nring + doorbell" as M
-participant "Notifier task\n(core 0)" as N
-participant "Consumer task\n(core 0)" as C
+    P->>M: ring_push(sample)<br/>store head (release)
+    P->>S: ipc_sender_notify(channel 3)
+    S->>M: ipc_doorbell_ring(bit 3)<br/>fetch_or (acq_rel)
+    Note right of S: polling mode: no interrupt
 
-P -> M : ring_push(sample)\nstore head (release)
-P -> S : ipc_sender_notify(channel 3)
-S -> M : ipc_doorbell_ring(bit 3)\nfetch_or (acq_rel)
-note right of S : polling mode: no interrupt
-
-loop every polling.period_us (1000 us)
-  N -> M : ipc_receiver_run()\nipc_doorbell_take(): exchange(0)
-  alt bits pending
-    N -> C : wakeup(consumer)
-    C -> M : ring_pop() until empty
-  else nothing pending
-    N -> N : empty run counted
-  end
-end
-@enduml
+    loop every polling.period_us (1000 us)
+        N->>M: ipc_receiver_run()<br/>ipc_doorbell_take(): exchange(0)
+        alt bits pending
+            N->>C: wakeup(consumer)
+            C->>M: ring_pop() until empty
+        else nothing pending
+            N->>N: empty run counted
+        end
+    end
 ```
 
 The worst-case latency is one polling period plus scheduling of the notifier and
@@ -338,31 +312,25 @@ of the consumer.
 
 ### 7.3 Polling with pending source
 
-```plantuml
-@startuml ipc_seq_polling_source
-hide footbox
+```mermaid
+sequenceDiagram
+    participant P as Producer task<br/>(core 1)
+    participant M as Shared memory<br/>ring
+    participant N as Notifier task<br/>(core 0)
+    participant C as Consumer task<br/>(core 0)
 
-participant "Producer task\n(core 1)" as P
-participant "Shared memory\nring" as M
-participant "Notifier task\n(core 0)" as N
-participant "Consumer task\n(core 0)" as C
+    P->>M: ring_push(sample)
+    Note right of P: No ipc_sender_notify(): the producer is<br/>unchanged (like an existing queue that cannot be modified).
 
-P -> M : ring_push(sample)
-note right of P
-  No ipc_sender_notify(): the producer is
-  unchanged (like an unmodified middleware queue).
-end note
-
-loop every polling.period_us (1000 us)
-  N -> M : ipc_receiver_run()\nring_has_pending(): head != tail
-  alt data pending
-    N -> C : wakeup(consumer)
-    C -> M : ring_pop() until empty
-  else empty
-    N -> N : empty run counted
-  end
-end
-@enduml
+    loop every polling.period_us (1000 us)
+        N->>M: ipc_receiver_run()<br/>ring_has_pending(): head != tail
+        alt data pending
+            N->>C: wakeup(consumer)
+            C->>M: ring_pop() until empty
+        else empty
+            N->>N: empty run counted
+        end
+    end
 ```
 
 The producer is unchanged; the notifier asks the ring directly. This variant can
@@ -370,31 +338,28 @@ only be used in polling mode, because nothing raises an interrupt (driver D7).
 
 ### 7.4 Interrupt
 
-```plantuml
-@startuml ipc_seq_interrupt
-hide footbox
+```mermaid
+sequenceDiagram
+    participant P as Producer task<br/>(core 1)
+    participant S as ipc_sender
+    participant M as Shared memory<br/>ring + doorbell
+    participant I as Inter-core ISR<br/>(core 0)
+    participant N as Notifier task<br/>(core 0)
+    participant C as Consumer task<br/>(core 0)
 
-participant "Producer task\n(core 1)" as P
-participant "ipc_sender" as S
-participant "Shared memory\nring + doorbell" as M
-participant "Inter-core ISR\n(core 0)" as I
-participant "Notifier task\n(core 0)" as N
-participant "Consumer task\n(core 0)" as C
+    P->>M: ring_push(sample)<br/>store head (release)
+    P->>S: ipc_sender_notify(channel 3)
+    S->>M: ipc_doorbell_ring(bit 3)<br/>fetch_or (acq_rel)
+    alt doorbell was idle (previous == 0)
+        S->>I: trigger(core 0): SGI
+        I->>N: ipc_receiver_on_interrupt()<br/>wakeup(notifier) [latched]
+    else doorbell busy (previous != 0)
+        S->>S: no SGI (coalesced),<br/>the pending take covers it
+    end
 
-P -> M : ring_push(sample)\nstore head (release)
-P -> S : ipc_sender_notify(channel 3)
-S -> M : ipc_doorbell_ring(bit 3)\nfetch_or (acq_rel)
-alt doorbell was idle (previous == 0)
-  S -> I : trigger(core 0): SGI
-  I -> N : ipc_receiver_on_interrupt()\nwakeup(notifier) [latched]
-else doorbell busy (previous != 0)
-  S -> S : no SGI (coalesced),\nthe pending take covers it
-end
-
-N -> M : ipc_receiver_run()\nipc_doorbell_take(): exchange(0) -> bit 3
-N -> C : wakeup(consumer) [latched]
-C -> M : ring_pop() until empty
-@enduml
+    N->>M: ipc_receiver_run()<br/>ipc_doorbell_take(): exchange(0) -> bit 3
+    N->>C: wakeup(consumer) [latched]
+    C->>M: ring_pop() until empty
 ```
 
 Only the idle-to-busy transition of the doorbell raises an interrupt. Later
@@ -404,19 +369,16 @@ The interrupt rate is therefore at most the notification rate and usually lower
 
 ### 7.5 Doorbell states
 
-```plantuml
-@startuml ipc_doorbell_state
-hide empty description
+```mermaid
+stateDiagram-v2
+    state "Idle<br/>pending == 0" as Idle
+    state "Busy<br/>pending != 0" as Busy
 
-state "Idle\npending == 0" as Idle
-state "Busy\npending != 0" as Busy
-
-[*] --> Idle : ipc_doorbell_reset()\n(owner core)
-Idle --> Busy : ring(bits) / returns true:\nsender raises SGI (interrupt mode)
-Busy --> Busy : ring(bits) / returns false:\ncoalesced
-Busy --> Idle : take() / returns pending bits
-Idle --> Idle : take() / returns 0 (empty run)
-@enduml
+    [*] --> Idle: ipc_doorbell_reset() (owner core)
+    Idle --> Busy: ring(bits) returns true, sender raises SGI (interrupt mode)
+    Busy --> Busy: ring(bits) returns false, coalesced
+    Busy --> Idle: take() returns pending bits
+    Idle --> Idle: take() returns 0 (empty run)
 ```
 
 ### 7.6 Shutdown
@@ -461,30 +423,26 @@ The configuration is validated against
 and checked by [`tools/ipc_config.py`](../tools/ipc_config.py), which also
 resolves `mode: auto`.
 
-```plantuml
-@startuml ipc_mode_selection
-start
-:Read receiver and the channels of its core;
-if (mode) then (polling or interrupt)
-  :Assess the configured mode;
-  if (all channels fit?) then (yes)
-    :Use the configured mode;
-  else (no)
-    :Error\n(interrupt rate over budget: warning only);
-  endif
-else (auto)
-  :Assess polling:\ntick, latency + margin, buffers;
-  :Assess interrupt:\nhardware, sgi_capable core, doorbell channels,\nlatency + margin, buffers, max_rate_hz;
-  if (both fit?) then (yes)
-    :Use auto_policy.prefer\n(default polling);
-  elseif (one fits?) then (yes)
-    :Use the fitting mode;
-  else (none)
-    :Error: no mode satisfies the requirements;
-  endif
-endif
-stop
-@enduml
+```mermaid
+flowchart TD
+    start(["start"]) --> read["Read receiver and the channels of its core"]
+    read --> mode{"mode"}
+    mode -->|polling or interrupt| assess["Assess the configured mode"]
+    assess --> fit{"all channels fit?"}
+    fit -->|yes| use["Use the configured mode"]
+    fit -->|no| err1["Error<br/>(interrupt rate over budget: warning only)"]
+    mode -->|auto| ap["Assess polling:<br/>tick, latency + margin, buffers"]
+    ap --> ai["Assess interrupt:<br/>hardware, sgi_capable core, doorbell channels,<br/>latency + margin, buffers, max_rate_hz"]
+    ai --> both{"both fit?"}
+    both -->|yes| prefer["Use auto_policy.prefer<br/>(default polling)"]
+    both -->|no| one{"one fits?"}
+    one -->|yes| usefit["Use the fitting mode"]
+    one -->|none| err2["Error: no mode satisfies the requirements"]
+    use --> stop(["stop"])
+    err1 --> stop
+    prefer --> stop
+    usefit --> stop
+    err2 --> stop
 ```
 
 Estimates used by the selection:
@@ -568,7 +526,7 @@ configured period. Host figures are not representative of a target.
 | DD4 | Mode per receiving core. | Senders and receiver share one doorbell; a mixed mode would leave notifications unseen. |
 | DD5 | Platform hooks as function pointer plus context. | Same core library on POSIX, FreeRTOS, ThreadX and bare-metal (D5). |
 | DD6 | `__atomic` builtins with a compile-time lock-free check. | Works in C99 on the targeted toolchains; a lock-based fallback would not work across cores. |
-| DD7 | Optional pending sources next to the doorbell. | Allows producers that cannot notify (D7), e.g. an unmodified middleware queue. |
+| DD7 | Optional pending sources next to the doorbell. | Allows producers that cannot notify (D7), e.g. an existing queue that cannot be modified. |
 | DD8 | Reject same-core use at initialization. | Enforces the cross-core scope (D1) early and visibly. |
 
 ## 13. Verification

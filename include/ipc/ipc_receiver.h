@@ -5,9 +5,8 @@
  * Receiving side of the cross-core notification layer: notifier task logic.
  *
  * The notifier task only detects new data and wakes the consumer tasks. It never
- * consumes data itself, so data stays owned by the consumer task (the OpenBSW
- * middleware for example requires a cluster to be processed in the task that
- * initialized its proxies and skeletons).
+ * consumes data itself, so data stays owned by the consumer task (data
+ * structures that must be accessed from their owning task stay safe).
  *
  * Polling mode, notifier task:
  * \code

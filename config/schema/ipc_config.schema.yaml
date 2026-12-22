@@ -310,7 +310,7 @@ definitions:
         required: [kind, capacity]
         properties:
           kind:
-            enum: [ring, queue, data_unit, middleware_queue]
+            enum: [ring, queue, data_unit]
           capacity:
             type: integer
             minimum: 1

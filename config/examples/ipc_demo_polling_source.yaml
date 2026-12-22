@@ -2,8 +2,8 @@
 #
 # ipc_demo scenario "polling-source": no doorbell, the notifier checks the ring
 # itself with ring_has_pending(). The sender is unchanged (it does not call
-# ipc_sender_notify), which is how an unmodified OpenBSW middleware queue would
-# be watched. Only polling can be used: nothing raises an interrupt.
+# ipc_sender_notify), which is how an existing queue that cannot be modified
+# would be watched. Only polling can be used: nothing raises an interrupt.
 # Values mirror ipc/example/ipc_demo.c.
 
 version: 1
