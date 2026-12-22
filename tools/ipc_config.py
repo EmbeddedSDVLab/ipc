@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Embedded SDV Lab
 """Validate an ipc configuration and resolve the operation mode of each receiver.
 
 Checks, in order:

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Embedded SDV Lab
 #
 # ipc_demo scenario "polling": doorbell + notifier task every 1 ms.
 # Values mirror ipc/example/ipc_demo.c:

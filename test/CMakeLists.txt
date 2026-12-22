@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Embedded SDV Lab
+
 add_executable(
     ipcTest src/DoorbellTest.cpp src/SenderTest.cpp src/ReceiverTest.cpp
             src/CrossCoreStressTest.cpp)

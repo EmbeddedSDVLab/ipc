@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Embedded SDV Lab
+
 # Cross-core notification layer (C99).
 #
 # Standalone:   cmake -S . -B build && cmake --build build && ctest --test-dir build

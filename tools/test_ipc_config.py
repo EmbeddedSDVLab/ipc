@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Embedded SDV Lab
 """Unit tests of ipc_config.py: schema, cross references and mode resolution."""
 
 from __future__ import annotations

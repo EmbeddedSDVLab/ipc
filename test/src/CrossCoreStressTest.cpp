@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Embedded SDV Lab
 
 /**
  * Concurrency test with real threads: three sender "cores" notify one receiver

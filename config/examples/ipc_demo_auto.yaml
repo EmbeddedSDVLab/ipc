@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Embedded SDV Lab
 #
 # ipc_demo with automatic mode selection. Both a polling and an interrupt block
 # are given; ipc_config.py picks the mode:

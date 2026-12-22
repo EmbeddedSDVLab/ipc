@@ -305,3 +305,7 @@ another CMake project, add `add_subdirectory(ipc)` and link the `ipc` target
 - Requires always-lock-free 32-bit atomics (checked at compile time).
 - The doorbell gives no ordering between channels and no payload integrity;
   those are properties of the data structure the channel stands for.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE).
