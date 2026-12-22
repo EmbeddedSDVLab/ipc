@@ -7,15 +7,21 @@ the GCC/Clang `__atomic` builtins, and supports two modes:
 | Mode | How the receiving core finds new data | Hardware needed |
 | --- | --- | --- |
 | `IPC_MODE_POLLING` | A notifier task runs cyclically and checks the doorbell (and optional pending sources). | none |
-| `IPC_MODE_INTERRUPT` | The sender raises a software generated inter-core interrupt when the doorbell becomes busy; the ISR wakes the notifier task. | inter-core interrupt (SGI) |
+| `IPC_MODE_INTERRUPT` | The sender raises a software generated inter-core interrupt when the doorbell becomes busy; the ISR wakes the notifier task. | inter-core interrupt (SGI, mailbox / MU, GPSR) |
 
 In both modes the notifier task only **detects and wakes**; the consumer task
 that owns the data reads it. The layer is **cross-core only**: a sender whose
 local and target cores are equal is rejected (`IPC_E_SAME_CORE`).
 
-It targets multi-core MCUs running an RTOS with POSIX-like primitives (tasks,
-events or semaphores, ISRs), e.g. FreeRTOS, Zephyr or NuttX. A pthread platform
-is included to run the same code on a host.
+> [!TIP]
+> **Target: multi-core MCUs running a POSIX-style RTOS**
+>
+> 🟢 **Eclipse ThreadX** &nbsp;·&nbsp; 🟢 **Zephyr** &nbsp;·&nbsp; 🟢 **FreeRTOS** &nbsp;·&nbsp; 🟢 **SAFERTOS**
+>
+> and other RTOSes with POSIX-like primitives (tasks, events or semaphores,
+> ISRs), e.g. NuttX.
+>
+> A pthread platform is included to run the same code on a host.
 
 `ipc` does not move payload. Payload stays in your own shared-memory structure
 (a queue, a ring, a latest-value buffer...). `ipc` only
@@ -116,6 +122,32 @@ static void wake_task_from_isr(void* ctx)
     portYIELD_FROM_ISR(woken);
 }
 ```
+
+#### Inter-core interrupt by architecture
+
+In this document "SGI" stands for any inter-core interrupt. The core library
+does not depend on the hardware: `ipc_interrupt_t.trigger(ctx, target_core)`
+raises whatever the device provides.
+
+| Architecture | Inter-core interrupt | Examples | `interrupt_mechanism` |
+| --- | --- | --- | --- |
+| Cortex-A / Cortex-R with GIC | **SGI** (software generated interrupt) | Cortex-R52, Cortex-R5F, Cortex-A53 | `gic_sgi` |
+| **Multi-core Cortex-M** | **Mailbox / messaging unit / IPC peripheral** (each core has its own NVIC, Cortex-M has no SGI) | NXP i.MX RT1170 MU, STM32H7/MP1 IPCC or HSEM, nRF5340 IPC, PSoC 6 IPC, RP2040 SIO FIFO | `messaging_unit`, `hw_semaphore` |
+| AURIX TriCore | **GPSR** (general purpose service request) | TC3xx, TC4xx | `aurix_gpsr` |
+| Host simulation | interrupt line thread | `platform/posix` | `posix_simulation` |
+
+Notes for mailbox-based devices (multi-core Cortex-M):
+
+- **The mailbox is only a signal.** Which channels have news is already in the
+  doorbell in shared memory, so the mailbox payload does not matter: write any
+  value (e.g. `0`) just to raise the interrupt.
+- **The mailbox FIFO cannot overflow.** `ipc` triggers only on the
+  idle-to-busy transition of the doorbell, so at most one trigger per receiving
+  core is outstanding.
+- **In the ISR, read or clear the mailbox first**, then call
+  `ipc_receiver_on_interrupt()`; otherwise the interrupt fires again and again.
+- **`SEV`/`WFE` is not a replacement.** `SEV` only wakes a core sleeping in
+  `WFE`; it does not run an ISR.
 
 ### 3. Sending core
 

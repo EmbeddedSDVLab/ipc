@@ -28,8 +28,13 @@ Support").
 
 ## 1. Purpose and scope
 
-Target: multi-core MCUs running an RTOS with POSIX-like primitives (tasks,
-events or semaphores, ISRs), e.g. FreeRTOS, Zephyr or NuttX.
+> [!TIP]
+> **Target: multi-core MCUs running a POSIX-style RTOS**
+>
+> 🟢 **Eclipse ThreadX** &nbsp;·&nbsp; 🟢 **Zephyr** &nbsp;·&nbsp; 🟢 **FreeRTOS** &nbsp;·&nbsp; 🟢 **SAFERTOS**
+>
+> and other RTOSes with POSIX-like primitives (tasks, events or semaphores,
+> ISRs), e.g. NuttX.
 
 In scope:
 
@@ -57,7 +62,7 @@ Out of scope:
 | Notifier task | Task of the receiving core that runs `ipc_receiver_run()`: it detects pending channels and wakes consumer tasks. It never consumes data. |
 | Consumer task | Task of the receiving core that owns and reads the data of a channel. |
 | Pending source | Optional callback that tells the notifier whether a data structure holds unread data, without consuming it. |
-| SGI | Software generated inter-core interrupt, raised by the sending core on the receiving core. |
+| SGI | Inter-core interrupt raised by the sending core on the receiving core. Used as a generic name: GIC SGI on Cortex-A/R, mailbox / messaging unit on multi-core Cortex-M, GPSR on AURIX (see [6.1](#61-inter-core-interrupt-on-real-devices)). |
 | Owner core | Core that initializes the shared memory before the other cores use it. |
 | Latched wakeup | Wakeup that is remembered if the task is not waiting yet (event flag, binary semaphore, task notification). |
 
@@ -252,6 +257,32 @@ flowchart LR
 On the POSIX platform every task and every interrupt line is a thread of one
 process, and `shared_memory_t` is allocated with `calloc`. Task priorities are
 recorded in the configuration but not applied by the simulation.
+
+### 6.1 Inter-core interrupt on real devices
+
+On a device the simulated interrupt line is replaced by the inter-core
+interrupt of the hardware, behind the required interface `ipc_trigger_fn`
+(section [5.3](#53-required-interface)). The core library stays unchanged.
+
+| Architecture | Inter-core interrupt | Examples | `interrupt_mechanism` |
+| --- | --- | --- | --- |
+| Cortex-A / Cortex-R with GIC | **SGI** (software generated interrupt) | Cortex-R52, Cortex-R5F, Cortex-A53 | `gic_sgi` |
+| **Multi-core Cortex-M** | **Mailbox / messaging unit / IPC peripheral** (each core has its own NVIC, Cortex-M has no SGI) | NXP i.MX RT1170 MU, STM32H7/MP1 IPCC or HSEM, nRF5340 IPC, PSoC 6 IPC, RP2040 SIO FIFO | `messaging_unit`, `hw_semaphore` |
+| AURIX TriCore | **GPSR** (general purpose service request) | TC3xx, TC4xx | `aurix_gpsr` |
+| Host simulation | interrupt line thread | `platform/posix` | `posix_simulation` |
+
+Notes for mailbox-based devices (multi-core Cortex-M):
+
+- **The mailbox is only a signal.** Which channels have news is already in the
+  doorbell in shared memory, so the mailbox payload does not matter: write any
+  value (e.g. `0`) just to raise the interrupt.
+- **The mailbox FIFO cannot overflow.** `ipc` triggers only on the
+  idle-to-busy transition of the doorbell, so at most one trigger per receiving
+  core is outstanding.
+- **In the ISR, read or clear the mailbox first**, then call
+  `ipc_receiver_on_interrupt()`; otherwise the interrupt fires again and again.
+- **`SEV`/`WFE` is not a replacement.** `SEV` only wakes a core sleeping in
+  `WFE`; it does not run an ISR.
 
 ## 7. Dynamic view
 
