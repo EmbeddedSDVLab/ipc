@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# ipc_demo with automatic mode selection. Both a polling and an interrupt block
+# are given; ipc_config.py picks the mode:
+#   polling   : 1000 + 2*50 = 1100 us (+20% = 1320 us) > 1000 us  -> rejected
+#   interrupt :  700 + 50   =  750 us (+20% =  900 us) <= 1000 us,
+#               rate <= 10 kHz within 20 kHz budget                 -> selected
+# Relax max_latency_us to 5000 and auto selects polling instead (preferred
+# when both fit). Values mirror ipc/example/ipc_demo.c.
+
+version: 1
+
+platform:
+  name: "POSIX threads simulation"
+  interrupt_mechanism: posix_simulation
+  tick_us: 1000
+  isr_latency_us: 700
+  context_switch_us: 50
+  priority_order: higher_is_more_urgent
+
+shared_memory:
+  section: ".ipc_shared"
+  owner_core: core0
+  cache_policy: posix_shared
+  alignment: 32
+
+cores:
+  - name: core0
+    id: 0
+    sgi_capable: true
+  - name: core1
+    id: 1
+    sgi_capable: true
+
+tasks:
+  - name: consumer
+    core: core0
+    priority: 2
+
+receivers:
+  - core: core0
+    mode: auto
+    notifier_task:
+      name: notifier
+      priority: 3
+    polling:
+      period_us: 1000           # NOTIFIER_PERIOD_US
+    interrupt:
+      line: posix_irq_line_core0
+      priority: 1
+      max_rate_hz: 20000
+    auto_policy:
+      latency_margin_percent: 20
+      prefer: polling
+
+channels:
+  - name: samples
+    id: 3                       # CHANNEL_SAMPLES
+    receiver: core0
+    senders: [core1]
+    consumer_task: consumer
+    detection: doorbell
+    traffic:
+      pattern: sporadic
+      min_interarrival_us: 100
+    max_latency_us: 1000
+    buffer:
+      kind: ring
+      capacity: 64              # RING_SIZE
+      element_size: 16

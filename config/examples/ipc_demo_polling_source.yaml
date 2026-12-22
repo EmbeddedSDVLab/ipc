@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# ipc_demo scenario "polling-source": no doorbell, the notifier checks the ring
+# itself with ring_has_pending(). The sender is unchanged (it does not call
+# ipc_sender_notify), which is how an unmodified OpenBSW middleware queue would
+# be watched. Only polling can be used: nothing raises an interrupt.
+# Values mirror ipc/example/ipc_demo.c.
+
+version: 1
+
+platform:
+  name: "POSIX threads simulation"
+  interrupt_mechanism: posix_simulation
+  tick_us: 1000
+  isr_latency_us: 700
+  context_switch_us: 50
+  priority_order: higher_is_more_urgent
+
+shared_memory:
+  section: ".ipc_shared"
+  owner_core: core0
+  cache_policy: posix_shared
+  alignment: 32
+
+cores:
+  - name: core0
+    id: 0
+    sgi_capable: true
+  - name: core1
+    id: 1
+    sgi_capable: true
+
+tasks:
+  - name: consumer
+    core: core0
+    priority: 2
+
+receivers:
+  - core: core0
+    mode: polling
+    notifier_task:
+      name: notifier
+      priority: 3
+    polling:
+      period_us: 1000           # NOTIFIER_PERIOD_US
+
+channels:
+  - name: samples
+    id: 3                       # CHANNEL_SAMPLES
+    receiver: core0
+    senders: [core1]
+    consumer_task: consumer
+    detection: pending_source
+    pending_source:
+      function: ring_has_pending
+    traffic:
+      pattern: sporadic
+      min_interarrival_us: 100
+    max_latency_us: 5000
+    buffer:
+      kind: ring
+      capacity: 64              # RING_SIZE
+      element_size: 16

@@ -1,0 +1,328 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# JSON Schema (draft-07, written in YAML) of an ipc configuration file.
+#
+# Structural rules live here. Rules that need cross references (cross-core only,
+# task placement, latency and interrupt-rate budgets, automatic mode selection)
+# are checked by ipc/tools/ipc_config.py.
+
+$schema: "http://json-schema.org/draft-07/schema#"
+title: "ipc cross-core notification configuration"
+description: >-
+  Describes the cores, the shared memory, the receiving cores (one doorbell
+  each, with its operation mode) and the notification channels of the ipc
+  layer. The operation mode is chosen per receiving core because senders and
+  receiver of one doorbell must use the same mode.
+
+type: object
+additionalProperties: false
+required: [version, platform, shared_memory, cores, tasks, receivers, channels]
+
+properties:
+  version:
+    description: "Schema version of this file."
+    const: 1
+
+  platform:
+    $ref: "#/definitions/platform"
+
+  shared_memory:
+    $ref: "#/definitions/sharedMemory"
+
+  cores:
+    type: array
+    minItems: 2
+    description: "Cores taking part in ipc. Cross-core only: at least two."
+    items:
+      $ref: "#/definitions/core"
+
+  tasks:
+    type: array
+    minItems: 1
+    description: "Tasks woken by ipc (consumer tasks). Notifier tasks are declared per receiver."
+    items:
+      $ref: "#/definitions/task"
+
+  receivers:
+    type: array
+    minItems: 1
+    description: "One entry per receiving core, i.e. per doorbell."
+    items:
+      $ref: "#/definitions/receiver"
+
+  channels:
+    type: array
+    minItems: 1
+    items:
+      $ref: "#/definitions/channel"
+
+definitions:
+  identifier:
+    type: string
+    pattern: "^[A-Za-z_][A-Za-z0-9_]*$"
+    maxLength: 48
+    description: "C identifier, used for generated names."
+
+  microseconds:
+    type: integer
+    minimum: 1
+    maximum: 3600000000
+
+  platform:
+    type: object
+    additionalProperties: false
+    required: [name, interrupt_mechanism, tick_us, isr_latency_us, context_switch_us, priority_order]
+    properties:
+      name:
+        type: string
+        description: "Free text, e.g. device and RTOS."
+      interrupt_mechanism:
+        description: >-
+          Inter-core interrupt used in interrupt mode. "none" forbids interrupt
+          mode on every receiver.
+        enum: [none, gic_sgi, aurix_gpsr, messaging_unit, hw_semaphore, posix_simulation, custom]
+      tick_us:
+        $ref: "#/definitions/microseconds"
+        description: >-
+          Resolution of the timer that schedules the polling notifier (RTOS tick).
+          Polling periods below it cannot be met.
+      isr_latency_us:
+        $ref: "#/definitions/microseconds"
+        description: >-
+          Worst case from ipc_sender_notify() to the start of the notifier task in
+          interrupt mode (interrupt entry, ISR, scheduling). Estimate or measure.
+      context_switch_us:
+        $ref: "#/definitions/microseconds"
+        description: "Worst case for one task wakeup (notifier to consumer)."
+      priority_order:
+        description: "Meaning of task priority numbers on this RTOS."
+        enum: [higher_is_more_urgent, lower_is_more_urgent]
+
+  sharedMemory:
+    type: object
+    additionalProperties: false
+    required: [section, owner_core, cache_policy]
+    properties:
+      section:
+        type: string
+        description: "Linker section holding the doorbells, e.g. .ipc_shared."
+      owner_core:
+        $ref: "#/definitions/identifier"
+        description: "Core that initializes the doorbells before the others use them."
+      cache_policy:
+        description: "How coherency of the section is ensured."
+        enum: [non_cached, coherent, posix_shared]
+      alignment:
+        type: integer
+        enum: [4, 8, 16, 32, 64, 128]
+        default: 32
+        description: "Alignment of each doorbell, usually the cache line size."
+
+  core:
+    type: object
+    additionalProperties: false
+    required: [name, id, sgi_capable]
+    properties:
+      name:
+        $ref: "#/definitions/identifier"
+      id:
+        type: integer
+        minimum: 0
+        maximum: 255
+        description: "Value passed as ipc_core_id_t."
+      sgi_capable:
+        type: boolean
+        description: "The core can receive the inter-core interrupt."
+      description:
+        type: string
+
+  task:
+    type: object
+    additionalProperties: false
+    required: [name, core, priority]
+    properties:
+      name:
+        $ref: "#/definitions/identifier"
+      core:
+        $ref: "#/definitions/identifier"
+      priority:
+        type: integer
+      stack_size:
+        type: integer
+        minimum: 0
+        description: "Bytes. 0 or absent: platform default."
+      description:
+        type: string
+
+  notifierTask:
+    type: object
+    additionalProperties: false
+    required: [name, priority]
+    properties:
+      name:
+        $ref: "#/definitions/identifier"
+      priority:
+        type: integer
+        description: "Should be more urgent than the consumer tasks it wakes."
+      stack_size:
+        type: integer
+        minimum: 0
+
+  receiver:
+    type: object
+    additionalProperties: false
+    required: [core, mode, notifier_task]
+    properties:
+      core:
+        $ref: "#/definitions/identifier"
+      mode:
+        description: >-
+          polling: cyclic notifier, no interrupt. interrupt: inter-core interrupt
+          wakes the notifier. auto: ipc_config.py selects the mode from the
+          channel requirements and the platform figures (both the polling and the
+          interrupt block are then needed).
+        enum: [polling, interrupt, auto]
+      notifier_task:
+        $ref: "#/definitions/notifierTask"
+      polling:
+        type: object
+        additionalProperties: false
+        required: [period_us]
+        properties:
+          period_us:
+            $ref: "#/definitions/microseconds"
+            description: "Cycle of the notifier task."
+      interrupt:
+        type: object
+        additionalProperties: false
+        required: [line, priority, max_rate_hz]
+        properties:
+          line:
+            description: "Interrupt line / SGI number / service request node of this core."
+            type: [integer, string]
+          priority:
+            type: integer
+            description: "Interrupt priority of the inter-core ISR."
+          max_rate_hz:
+            type: integer
+            minimum: 1
+            description: >-
+              Interrupt budget of this core. Exceeding it is the main reason to
+              prefer polling despite its latency.
+      auto_policy:
+        type: object
+        additionalProperties: false
+        properties:
+          latency_margin_percent:
+            type: integer
+            minimum: 0
+            maximum: 500
+            default: 20
+            description: "Required headroom between estimated latency and requirement."
+          prefer:
+            enum: [polling, interrupt]
+            default: polling
+            description: "Choice when both modes satisfy every requirement."
+    allOf:
+      - if:
+          properties: {mode: {const: polling}}
+        then:
+          required: [polling]
+      - if:
+          properties: {mode: {const: interrupt}}
+        then:
+          required: [interrupt]
+      - if:
+          properties: {mode: {const: auto}}
+        then:
+          required: [polling, interrupt]
+
+  channel:
+    type: object
+    additionalProperties: false
+    required: [name, id, receiver, senders, consumer_task, detection, traffic, max_latency_us, buffer]
+    properties:
+      name:
+        $ref: "#/definitions/identifier"
+      id:
+        type: integer
+        minimum: 0
+        maximum: 31
+        description: "ipc_channel_id_t, unique per receiving core."
+      receiver:
+        $ref: "#/definitions/identifier"
+        description: "Receiving core."
+      senders:
+        type: array
+        minItems: 1
+        uniqueItems: true
+        description: "Sending cores. Must not contain the receiving core."
+        items:
+          $ref: "#/definitions/identifier"
+      consumer_task:
+        $ref: "#/definitions/identifier"
+        description: "Task on the receiving core that owns and reads the data."
+      detection:
+        description: >-
+          doorbell: senders call ipc_sender_notify(). pending_source: the notifier
+          checks the data structure itself (senders unchanged, polling only).
+          both: doorbell plus pending source.
+        enum: [doorbell, pending_source, both]
+      pending_source:
+        type: object
+        additionalProperties: false
+        required: [function]
+        properties:
+          function:
+            $ref: "#/definitions/identifier"
+            description: "C function implementing ipc_pending_fn."
+      traffic:
+        type: object
+        additionalProperties: false
+        required: [pattern]
+        properties:
+          pattern:
+            enum: [periodic, sporadic, burst]
+          period_us:
+            $ref: "#/definitions/microseconds"
+          min_interarrival_us:
+            $ref: "#/definitions/microseconds"
+            description: "Shortest time between two notifications of one burst or sporadic event."
+          burst_size:
+            type: integer
+            minimum: 1
+            default: 1
+        allOf:
+          - if:
+              properties: {pattern: {const: periodic}}
+            then:
+              required: [period_us]
+          - if:
+              properties: {pattern: {enum: [sporadic, burst]}}
+            then:
+              required: [min_interarrival_us]
+      max_latency_us:
+        $ref: "#/definitions/microseconds"
+        description: "Requirement: publish on the sender to wakeup of the consumer task."
+      buffer:
+        type: object
+        additionalProperties: false
+        required: [kind, capacity]
+        properties:
+          kind:
+            enum: [ring, queue, data_unit, middleware_queue]
+          capacity:
+            type: integer
+            minimum: 1
+            description: "Elements the structure holds; 1 for a latest-value data unit."
+          element_size:
+            type: integer
+            minimum: 1
+            description: "Bytes, informative."
+      description:
+        type: string
+    allOf:
+      - if:
+          properties: {detection: {enum: [pending_source, both]}}
+        then:
+          required: [pending_source]

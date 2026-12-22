@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# ipc_demo scenario "polling": doorbell + notifier task every 1 ms.
+# Values mirror ipc/example/ipc_demo.c:
+#   CORE_RECEIVER 0, CORE_SENDER 1, CHANNEL_SAMPLES 3, RING_SIZE 64,
+#   sizeof(sample_t) 16, NOTIFIER_PERIOD_US 1000, sender pause 100..1499 us.
+#
+# Why polling fits here: the consumer accepts 5 ms, the 1 ms cycle gives
+# about 1.1 ms worst case, and no inter-core interrupt load is added.
+# Platform figures describe a Linux/RTOS-like host with a 1 ms tick; on a
+# Windows host the effective tick is about 15.6 ms and polling would not meet
+# 5 ms (see ipc_demo_auto.yaml for automatic selection).
+
+version: 1
+
+platform:
+  name: "POSIX threads simulation"
+  interrupt_mechanism: posix_simulation
+  tick_us: 1000
+  isr_latency_us: 700
+  context_switch_us: 50
+  priority_order: higher_is_more_urgent
+
+shared_memory:
+  section: ".ipc_shared"        # the demo allocates shared_memory_t with calloc
+  owner_core: core0             # ipc_doorbell_reset() runs before the threads start
+  cache_policy: posix_shared
+  alignment: 32
+
+cores:
+  - name: core0
+    id: 0
+    sgi_capable: true
+    description: "Receiver: notifier and consumer tasks"
+  - name: core1
+    id: 1
+    sgi_capable: true
+    description: "Sender: producer task"
+
+tasks:
+  - name: consumer
+    core: core0
+    priority: 2
+    description: "Drains ring_to_core0, checks sequence and latency"
+
+receivers:
+  - core: core0
+    mode: polling
+    notifier_task:
+      name: notifier
+      priority: 3
+    polling:
+      period_us: 1000           # NOTIFIER_PERIOD_US
+
+channels:
+  - name: samples
+    id: 3                       # CHANNEL_SAMPLES
+    receiver: core0
+    senders: [core1]
+    consumer_task: consumer
+    detection: doorbell         # sender calls ipc_sender_notify()
+    traffic:
+      pattern: sporadic
+      min_interarrival_us: 100  # 100 + rand() % 1400
+    max_latency_us: 5000
+    buffer:
+      kind: ring
+      capacity: 64              # RING_SIZE
+      element_size: 16          # sizeof(sample_t)

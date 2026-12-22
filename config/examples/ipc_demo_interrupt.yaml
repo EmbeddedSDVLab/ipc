@@ -1,0 +1,67 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# ipc_demo scenario "interrupt": doorbell + simulated SGI waking the notifier.
+# Values mirror ipc/example/ipc_demo.c; the interrupt line is the
+# ipc_posix_irq_line_t of core 0.
+#
+# Why interrupt is needed here: the consumer accepts 1 ms. Polling at 1 ms
+# reaches about 1.1 ms worst case, the interrupt path about 0.75 ms
+# (isr_latency_us is set from the demo's measured p99 of ~0.6 ms, rounded up).
+# The sender can notify at most every 100 us, i.e. up to 10 kHz interrupts,
+# which stays inside the 20 kHz budget; coalescing only lowers the real rate.
+
+version: 1
+
+platform:
+  name: "POSIX threads simulation"
+  interrupt_mechanism: posix_simulation
+  tick_us: 1000
+  isr_latency_us: 700
+  context_switch_us: 50
+  priority_order: higher_is_more_urgent
+
+shared_memory:
+  section: ".ipc_shared"
+  owner_core: core0
+  cache_policy: posix_shared
+  alignment: 32
+
+cores:
+  - name: core0
+    id: 0
+    sgi_capable: true
+  - name: core1
+    id: 1
+    sgi_capable: true
+
+tasks:
+  - name: consumer
+    core: core0
+    priority: 2
+
+receivers:
+  - core: core0
+    mode: interrupt
+    notifier_task:
+      name: notifier
+      priority: 3
+    interrupt:
+      line: posix_irq_line_core0
+      priority: 1
+      max_rate_hz: 20000
+
+channels:
+  - name: samples
+    id: 3                       # CHANNEL_SAMPLES
+    receiver: core0
+    senders: [core1]
+    consumer_task: consumer
+    detection: doorbell
+    traffic:
+      pattern: sporadic
+      min_interarrival_us: 100
+    max_latency_us: 1000
+    buffer:
+      kind: ring
+      capacity: 64              # RING_SIZE
+      element_size: 16
