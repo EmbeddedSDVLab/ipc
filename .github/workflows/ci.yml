@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    name: ${{ matrix.compiler }} / ${{ matrix.build_type }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+        build_type: [Debug, Release]
+        include:
+          - compiler: gcc
+            cc: gcc
+            cxx: g++
+          - compiler: clang
+            cc: clang
+            cxx: clang++
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build python3-yaml python3-jsonschema
+
+      - name: Configure
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          cmake -S . -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DPython3_EXECUTABLE=/usr/bin/python3
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Unit and config tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Stress tests (repeated)
+        run: ./build/test/ipcTest --gtest_filter='*Stress*' --gtest_repeat=20
+
+      - name: Run demo (all modes)
+        run: ./build/ipcDemo all 500
+
+  config:
+    name: Validate sample configurations
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: pip install pyyaml jsonschema
+
+      - name: Config tool unit tests
+        run: python -m unittest discover -s tools -p "test_*.py" -v
+
+      - name: Validate examples
+        run: python tools/ipc_config.py --strict config/examples/*.yaml
